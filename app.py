@@ -574,7 +574,7 @@ def _transferir_pedido_omie(codigo_pedido_origem, audit=None, reenvio=False):
     cod_int = cab.get("codigo_pedido_integracao") or str(codigo_pedido_origem)
     cod_int_destino = f"{cod_int}-ATIVA"
     try:
-        pedido_existente = pedido_existente_na_ativa(cod_int_destino, exigir_resposta=reenvio)
+        pedido_existente = pedido_existente_na_ativa(cod_int_destino, exigir_resposta=True)
     except ValueError as erro:
         audit["detail"] = str(erro)
         return "erro"
@@ -584,6 +584,16 @@ def _transferir_pedido_omie(codigo_pedido_origem, audit=None, reenvio=False):
         audit.update(destination=numero_004, detail="Pedido ja existente na 004.")
         print(f"{identificacao} | {destino} ja existe.")
         return "ja_existe"
+
+    # A durable portal decision is mandatory for both webhooks and manual retries.
+    try:
+        policy = bridge("guard", {"order_id": str(codigo_pedido_origem)}, timeout=10)
+    except (requests.RequestException, ValueError):
+        audit["detail"] = "Protecao de replicacao indisponivel. Nenhum pedido foi criado."
+        return "erro"
+    if not isinstance(policy, dict) or policy.get("allow_create") is not True:
+        audit["detail"] = policy.get("detail", "Replicacao bloqueada: seguir pela 001.") if isinstance(policy, dict) else "Protecao de replicacao sem resposta. Nenhum pedido foi criado."
+        return "seguir_001" if isinstance(policy, dict) and policy.get("keep_source") else "erro"
 
     try:
         mapa = json.loads(os.environ.get("OMIE_DE_PARA_004", "{}"))
@@ -638,6 +648,16 @@ def _transferir_pedido_omie(codigo_pedido_origem, audit=None, reenvio=False):
         pedido.pop(chave, None)
 
     # 8.7 Inclui na ATIVA
+    # Recheck immediately before inclusion: an operator may have chosen 001 while references were loaded.
+    try:
+        policy = bridge("guard", {"order_id": str(codigo_pedido_origem)}, timeout=10)
+    except (requests.RequestException, ValueError):
+        audit["detail"] = "Protecao final indisponivel. Nenhum pedido foi criado."
+        return "erro"
+    if not isinstance(policy, dict) or policy.get("allow_create") is not True:
+        audit["detail"] = policy.get("detail", "Replicacao bloqueada: seguir pela 001.") if isinstance(policy, dict) else "Protecao final sem resposta. Nenhum pedido foi criado."
+        return "seguir_001" if isinstance(policy, dict) and policy.get("keep_source") else "erro"
+
     res = chamar_omie(OMIE_PEDIDO_URL, "IncluirPedido",
                       APP_KEY_DESTINO, APP_SECRET_DESTINO, pedido)
     if res.get("codigo_pedido") and not res.get("faultstring"):
@@ -801,7 +821,7 @@ def sinalizar_fila_portal():
 
 @app.route('/', methods=['GET', 'HEAD'])
 def home():
-    return jsonify({"status": "online", "cache_produtos": len(_cache_produtos), "portal_queue": _portal_queue.status() if _portal_queue else {"running": False}}), 200
+    return jsonify({"status": "online", "replication_policy": "keep-001-v1", "cache_produtos": len(_cache_produtos), "portal_queue": _portal_queue.status() if _portal_queue else {"running": False}}), 200
 
 
 @app.route('/categorias', methods=['GET'])

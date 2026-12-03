@@ -74,6 +74,57 @@ _cache_produtos = {}
 _cache_referencias = {}
 _cache_clientes = {}  # codigo_cliente_omie -> dict completo do cliente
 
+# ==========================================================
+# 3B. TOMBSTONE — pedidos ja transferidos nao sao recriados
+# ==========================================================
+# Carregado de PEDIDOS_BLOQUEADOS (env, permanente) + arquivo em disco
+# (duravel enquanto o disco do Render persistir).
+# Depois de transferido, o pedido entra aqui e nunca mais e recriado,
+# mesmo que seja excluido da 004 e o webhook chegue novamente.
+_pedidos_confirmados: set = set()
+_confirmados_lock = threading.Lock()
+CONFIRMADOS_FILE = os.environ.get("CONFIRMADOS_FILE", "pedidos_confirmados.json")
+
+
+def _carregar_confirmados():
+    env_bloqueados = {
+        int(x.strip()) for x in os.environ.get("PEDIDOS_BLOQUEADOS", "").split(",")
+        if x.strip().isdigit()
+    }
+    disco: set = set()
+    try:
+        with open(CONFIRMADOS_FILE) as f:
+            disco = {int(x) for x in json.load(f) if str(x).isdigit()}
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print(f"Tombstone: erro ao carregar arquivo: {e}")
+    with _confirmados_lock:
+        _pedidos_confirmados.update(env_bloqueados | disco)
+    total = len(_pedidos_confirmados)
+    if total:
+        print(f"Tombstone: {total} pedido(s) bloqueado(s) "
+              f"(env={len(env_bloqueados)}, disco={len(disco)}).")
+
+
+def _salvar_confirmados():
+    try:
+        with _confirmados_lock:
+            dados = sorted(_pedidos_confirmados)
+        with open(CONFIRMADOS_FILE, "w") as f:
+            json.dump(dados, f)
+    except Exception as e:
+        print(f"Tombstone: erro ao salvar: {e}")
+
+
+def marcar_pedido_confirmado(codigo_pedido: int):
+    with _confirmados_lock:
+        _pedidos_confirmados.add(int(codigo_pedido))
+    _salvar_confirmados()
+
+
+_carregar_confirmados()
+
 
 # ==========================================================
 # 4. HELPER OMIE
@@ -573,6 +624,16 @@ def _transferir_pedido_omie(codigo_pedido_origem, audit=None, reenvio=False):
 
     cod_int = cab.get("codigo_pedido_integracao") or str(codigo_pedido_origem)
     cod_int_destino = f"{cod_int}-ATIVA"
+
+    # Tombstone: pedido ja foi transferido anteriormente.
+    # Se foi excluido da 004, permanece excluido — nao recriar.
+    with _confirmados_lock:
+        no_tombstone = int(codigo_pedido_origem) in _pedidos_confirmados
+    if no_tombstone:
+        audit["detail"] = "Pedido ja transferido anteriormente. Replicacao permanentemente bloqueada."
+        print(f"{identificacao} | Tombstone ativo: recriacao bloqueada.")
+        return "ja_confirmado"
+
     try:
         pedido_existente = pedido_existente_na_ativa(cod_int_destino, exigir_resposta=True)
     except ValueError as erro:
@@ -665,6 +726,7 @@ def _transferir_pedido_omie(codigo_pedido_origem, audit=None, reenvio=False):
         destino = f"Pedido 004 {numero_004}" if numero_004 else "Pedido na 004"
         audit.update(destination=numero_004, detail="Pedido criado na 004.")
         print(f"{identificacao} | {destino} criado.")
+        marcar_pedido_confirmado(codigo_pedido_origem)
         return "transferido"
 
     audit["detail"] = f"IncluirPedido na 004: {res.get('faultstring') or 'resposta sem confirmacao'}"
@@ -819,9 +881,43 @@ def sinalizar_fila_portal():
     return jsonify({"status": "queued", "queue": queue.status()}), 202
 
 
+@app.route('/tombstone', methods=['GET'])
+def listar_tombstone():
+    token = os.environ.get("ATIVA_BRIDGE_TOKEN", "").strip()
+    if not token or not hmac.compare_digest(
+        request.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()
+    ):
+        return jsonify({"detail": "Acesso nao autorizado."}), 401
+    with _confirmados_lock:
+        lista = sorted(_pedidos_confirmados)
+    return jsonify({"total": len(lista), "pedidos_bloqueados": lista}), 200
+
+
+@app.route('/tombstone/<int:codigo_pedido>', methods=['DELETE'])
+def remover_tombstone(codigo_pedido):
+    """Remove um pedido do tombstone, permitindo que seja recriado na 004 se necessario."""
+    token = os.environ.get("ATIVA_BRIDGE_TOKEN", "").strip()
+    if not token or not hmac.compare_digest(
+        request.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()
+    ):
+        return jsonify({"detail": "Acesso nao autorizado."}), 401
+    with _confirmados_lock:
+        estava = codigo_pedido in _pedidos_confirmados
+        _pedidos_confirmados.discard(codigo_pedido)
+    if estava:
+        _salvar_confirmados()
+        print(f"Tombstone: pedido {codigo_pedido} desbloqueado manualmente.")
+    return jsonify({
+        "status": "removido" if estava else "nao_encontrado",
+        "codigo_pedido": codigo_pedido,
+    }), 200
+
+
 @app.route('/', methods=['GET', 'HEAD'])
 def home():
-    return jsonify({"status": "online", "replication_policy": "keep-001-v1", "cache_produtos": len(_cache_produtos), "portal_queue": _portal_queue.status() if _portal_queue else {"running": False}}), 200
+    with _confirmados_lock:
+        total_tombstone = len(_pedidos_confirmados)
+    return jsonify({"status": "online", "replication_policy": "keep-001-v1", "cache_produtos": len(_cache_produtos), "tombstone": total_tombstone, "portal_queue": _portal_queue.status() if _portal_queue else {"running": False}}), 200
 
 
 @app.route('/categorias', methods=['GET'])

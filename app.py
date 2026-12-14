@@ -681,6 +681,9 @@ def _transferir_pedido_omie(codigo_pedido_origem, audit=None, reenvio=False):
     cab["origem_pedido"]             = "API"
     cab.pop("codigo_pedido", None)
     cab.pop("numero_pedido", None)
+    # numero_pedido_externo (Nº do Pedido do Cliente) sera preenchido
+    # com o numero gerado pela 004 logo apos a inclusao.
+    cab.pop("numero_pedido_externo", None)
 
     # 8.5 Itens
     for item in pedido.get("det", []):
@@ -726,6 +729,21 @@ def _transferir_pedido_omie(codigo_pedido_origem, audit=None, reenvio=False):
         destino = f"Pedido 004 {numero_004}" if numero_004 else "Pedido na 004"
         audit.update(destination=numero_004, detail="Pedido criado na 004.")
         print(f"{identificacao} | {destino} criado.")
+
+        # Grava o numero gerado pela 004 no campo "Nº do Pedido do Cliente".
+        if numero_004 and res.get("codigo_pedido"):
+            cab["codigo_pedido"] = res["codigo_pedido"]
+            cab["numero_pedido_externo"] = str(numero_004)
+            try:
+                alt = chamar_omie(OMIE_PEDIDO_URL, "AlterarPedido",
+                                  APP_KEY_DESTINO, APP_SECRET_DESTINO, pedido)
+                if alt.get("faultstring"):
+                    print(f"{identificacao} | Aviso: nao foi possivel gravar Nº Pedido Cliente: {alt['faultstring']}")
+                else:
+                    print(f"{identificacao} | Nº Pedido Cliente atualizado para {numero_004}.")
+            except Exception as e:
+                print(f"{identificacao} | Aviso: erro ao atualizar Nº Pedido Cliente: {e}")
+
         marcar_pedido_confirmado(codigo_pedido_origem)
         return "transferido"
 

@@ -1,5 +1,7 @@
 import os
 os.environ["ATIVA_QUEUE_ENABLED"] = "0"
+for _nome in ("APP_KEY_ORIGEM", "APP_SECRET_ORIGEM", "APP_KEY_DESTINO", "APP_SECRET_DESTINO"):
+    os.environ.setdefault(_nome, "teste-" + _nome.lower())
 import unittest
 from unittest.mock import Mock, patch
 from fila_portal import PortalQueue

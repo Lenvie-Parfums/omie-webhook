@@ -13,12 +13,23 @@ from fila_portal import PortalQueue
 app = Flask(__name__)
 
 # ==========================================================
-# 1. CREDENCIAIS OMIE (use variaveis de ambiente no Render)
+# 1. CREDENCIAIS OMIE (somente variaveis de ambiente no Render)
 # ==========================================================
-APP_KEY_ORIGEM    = os.environ.get("APP_KEY_ORIGEM",    "1724630275368")
-APP_SECRET_ORIGEM = os.environ.get("APP_SECRET_ORIGEM", "549a26b527f429912abf81f18570030e")
-APP_KEY_DESTINO    = os.environ.get("APP_KEY_DESTINO",    "5102721230607")
-APP_SECRET_DESTINO = os.environ.get("APP_SECRET_DESTINO", "e3e98a53e601102596075966c6c5f5a1")
+# Nunca coloque chave ou segredo como valor padrao: este repositorio e publico.
+def _credencial(nome):
+    valor = os.environ.get(nome, "").strip()
+    if not valor:
+        raise RuntimeError(
+            f"Variavel de ambiente {nome} nao configurada. "
+            "Cadastre em Render > Environment antes de iniciar o servico."
+        )
+    return valor
+
+
+APP_KEY_ORIGEM     = _credencial("APP_KEY_ORIGEM")
+APP_SECRET_ORIGEM  = _credencial("APP_SECRET_ORIGEM")
+APP_KEY_DESTINO    = _credencial("APP_KEY_DESTINO")
+APP_SECRET_DESTINO = _credencial("APP_SECRET_DESTINO")
 
 OMIE_PEDIDO_URL  = "https://app.omie.com.br/api/v1/produtos/pedido/"
 OMIE_CLIENTE_URL = "https://app.omie.com.br/api/v1/geral/clientes/"
